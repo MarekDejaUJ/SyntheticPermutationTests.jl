@@ -195,6 +195,43 @@ end
         @test rej[4] >= rej[3]
     end
 
+    @testset "differenced weights fitted on centred outcomes" begin
+        c = 3.0 .* randn(Xoshiro(9), N)
+        Yc = Y0 .+ c
+        pa = spce_prepare(Y0; cfg=cfg); pb = spce_prepare(Yc; cfg=cfg)
+        @test pb.lambda_D == pa.lambda_D
+        @test maximum(abs.(SPT.loo_predict(pb.fit_D, Y0[:, 7]) .- SPT.loo_predict(pa.fit_D, Y0[:, 7]))) < 1e-6
+        sa = spce_scores(pa, Y0); sb = spce_scores(pb, Yc)
+        @test maximum(abs.(sa.D .- sb.D)) < 1e-6 && maximum(abs.(sa.E .- sb.E)) < 1e-6
+        @test maximum(abs.(sa.fD .- sb.fD)) < 1e-6 && maximum(abs.(sa.fE .- sb.fE)) < 1e-6
+        raw = SPCEConfig(B=499, demean=false)
+        pr = spce_prepare(Y0; cfg=raw)
+        λ = pr.lambda_D
+        f = SPT.loo_path(Y0, 1:3, [λ]; eps_rel=raw.eps_rel, tol=raw.kkt_tol, maxit=raw.maxit)[1]
+        v = Y0[:, 8] .- vec(mean(Y0[:, 4:6]; dims=2))
+        @test spce_scores(pr, Y0).D[:, 3] == v .- SPT.loo_predict(f, v)
+        r = spce(Y0, Z; cfg=cfg, seed="e")
+        @test r.combined_early.p == max(r.matched.p, r.early.p)
+        @test 0 < r.early.p <= 1 && 0 < r.check_early.p <= 1
+        Y2 = shift(Y0, Z, 1:N, 2.0)
+        r2 = spce(Y2, Z; cfg=cfg, seed="e")
+        @test abs(r2.early.estimate - 2.0) < 0.5 && r2.combined_early.p <= 0.05
+    end
+
+    @testset "early-baseline rules under random assignment" begin
+        rl = Xoshiro(78)
+        Yl = panel(rl, 40)
+        pl = spce_prepare(Yl; cfg=SPCEConfig(B=199, falsification=false))
+        sl = spce_scores(pl, Yl)
+        rej = zeros(Int, 3); K = 300
+        for k in 1:K
+            r = spce_test(pl, sl, labels(rl, 40, 10); seed="lve$k")
+            pe = r.early.p <= 0.05
+            rej .+= (pe, pe && r.matched.p <= 0.05, r.calibrated_early.reject)
+        end
+        @test all(rej ./ K .<= 0.05 + 3 * sqrt(0.05 * 0.95 / K))
+    end
+
     @testset "blocks and clusters" begin
         blocks = vcat(fill(1, 30), fill(2, 30))
         Zb = vcat(labels(rng, 30, 6), labels(rng, 30, 6))
@@ -220,6 +257,7 @@ end
         @test pw.certified && length(pw.grid) == 4
         @test all(r -> all(0 .<= pw.rate[r] .<= 1), keys(pw.rate))
         @test all(pw.rate[:combined] .<= min.(pw.rate[:matched], pw.rate[:differenced]))
+        @test all(pw.rate[:combined_early] .<= min.(pw.rate[:matched], pw.rate[:early]))
     end
 
     @testset "argument checks" begin

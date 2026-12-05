@@ -1,14 +1,17 @@
 using Random, Statistics
 
 """
-    SPCEConfig(; T_pre=6, post=Int[], B=9999, alpha=0.05, leads=3, falsification=true,
-               tau_grid=Float64[], kwargs...)
+    SPCEConfig(; T_pre=6, post=Int[], B=9999, alpha=0.05, leads=3, demean=true,
+               falsification=true, tau_grid=Float64[], kwargs...)
 
 Settings of the procedure. `T_pre` is the number of pre-intervention periods (columns
 `1:T_pre` of the outcome matrix); `post` lists the post-intervention columns (empty: all
-columns after `T_pre`). The matched comparison fits the weights on periods `1:T_pre`; the
-differenced comparison fits them on `1:T_pre-leads` and subtracts each unit's mean over the
-last `leads` pre-intervention periods. `B` is the number of random relabellings, `alpha` the
+columns after `T_pre`). The matched comparison fits the weights on periods `1:T_pre`. The
+differenced comparisons fit their weights on `1:T_pre-leads`, on outcomes centred by each
+unit's mean over those periods when `demean` is true (false: on the outcomes themselves, as
+in version 0.2); the differenced comparison subtracts each unit's mean over the last `leads`
+pre-intervention periods, and the early-baseline comparison subtracts each unit's mean over
+the fitting periods `1:T_pre-leads`. `B` is the number of random relabellings, `alpha` the
 level of tests and intervals, `falsification` adds the pre-intervention check, and
 `tau_grid` lists further null values whose p-values are returned (`p_tau`).
 
@@ -34,6 +37,7 @@ Base.@kwdef struct SPCEConfig
     falsification::Bool = true
     gammas::Vector{Float64} = [1.0, 1.1, 1.25, 1.5, 2.0, 3.0]
     leads::Int = 3
+    demean::Bool = true
     tau_grid::Vector{Float64} = Float64[]
     cap::Float64 = 0.10
     common_labels::Bool = true
@@ -100,6 +104,8 @@ function _cv_select(path::Vector{LOOFit}, Y::AbstractMatrix, col::Int, tie::Real
     return _pick_lambda(errs, [f.lambda for f in path], tie), errs
 end
 
+_centre(Y::AbstractMatrix, cols) = (X = Float64.(Y); X .- mean(X[:, collect(cols)]; dims=2))
+
 _nfail(f::LOOFit) = count(!, f.ok)
 _nfail(::Nothing) = 0
 _maxkkt(f::LOOFit) = maximum(f.kkt)
@@ -110,9 +116,11 @@ _maxkkt(::Nothing) = 0.0
 
 Label-free preparation of an outcome panel `Y` (units in rows, periods in columns): the
 leave-one-out synthetic weights of every unit over all other units for the matched and the
-differenced comparison, the penalty weights chosen by a one-period-ahead holdout inside the
+differenced comparisons, the penalty weights chosen by a one-period-ahead holdout inside the
 pre-intervention period, and the accuracy certificates. Only pre-intervention periods are
-read, so one preparation serves every treatment assignment.
+read, so one preparation serves every treatment assignment. With `cfg.demean` the weights of
+the differenced comparisons, and their holdout, use outcomes centred by each unit's mean over
+the fitting periods, so a unit's weights do not depend on its level.
 """
 function spce_prepare(Y::AbstractMatrix{<:Real}; cfg::SPCEConfig=SPCEConfig())
     t0 = time()
@@ -125,18 +133,31 @@ function spce_prepare(Y::AbstractMatrix{<:Real}; cfg::SPCEConfig=SPCEConfig())
     pathA = loo_path(Y, 1:Tp-1, cfg.lambdas; kw...)
     pathB = loo_path(Y, 1:Tp-2, cfg.lambdas; kw...)
     iM, cvM = _cv_select(pathA, Y, Tp, cfg.tie_tol)
-    iD, cvD = _cv_select(pathB, Y, Tp - 1, cfg.tie_tol)
-    λM = cfg.lambdas[iM]; λD = cfg.lambdas[iD]
-    fitM = loo_path(Y, 1:Tp, [λM]; kw...)[1]
     k = cfg.leads
-    fitD = k == 1 ? pathA[iD] : k == 2 ? pathB[iD] : loo_path(Y, 1:Tp-k, [λD]; kw...)[1]
+    if cfg.demean
+        YB = _centre(Y, 1:Tp-2)
+        pathD = loo_path(YB, 1:Tp-2, cfg.lambdas; kw...)
+        iD, cvD = _cv_select(pathD, YB, Tp - 1, cfg.tie_tol)
+        λD = cfg.lambdas[iD]
+        fitD = k == 2 ? pathD[iD] : loo_path(_centre(Y, 1:Tp-k), 1:Tp-k, [λD]; kw...)[1]
+        fitfD = !cfg.falsification ? nothing :
+                k == 3 ? fitD : loo_path(_centre(Y, 1:Tp-3), 1:Tp-3, [λD]; kw...)[1]
+    else
+        pathD = pathB
+        iD, cvD = _cv_select(pathB, Y, Tp - 1, cfg.tie_tol)
+        λD = cfg.lambdas[iD]
+        fitD = k == 1 ? pathA[iD] : k == 2 ? pathB[iD] : loo_path(Y, 1:Tp-k, [λD]; kw...)[1]
+        fitfD = cfg.falsification ? (k == 3 ? fitD : loo_path(Y, 1:Tp-3, [λD]; kw...)[1]) : nothing
+    end
+    λM = cfg.lambdas[iM]
+    fitM = loo_path(Y, 1:Tp, [λM]; kw...)[1]
     fitfM = cfg.falsification ? pathB[iM] : nothing
-    fitfD = cfg.falsification ? (k == 3 ? fitD : loo_path(Y, 1:Tp-3, [λD]; kw...)[1]) : nothing
     level = vec(mean(Float64.(Y[:, 1:Tp]); dims=2))
     used = (fitM, fitD, fitfM, fitfD)
     nfail = sum(_nfail, used)
-    nfail_cv = sum(_nfail, pathA) + sum(_nfail, pathB)
-    mk = max(maximum(_maxkkt, used), maximum(_maxkkt, pathA), maximum(_maxkkt, pathB))
+    paths = cfg.demean ? (pathA, pathB, pathD) : (pathA, pathB)
+    nfail_cv = sum(p -> sum(_nfail, p), paths)
+    mk = max(maximum(_maxkkt, used), maximum(p -> maximum(_maxkkt, p), paths))
     return SPCEPrep(cfg, N, T, λM, λD, cvM, cvD, fitM, fitD, fitfM, fitfD, level,
                      nfail, nfail_cv, mk, time() - t0)
 end
@@ -144,16 +165,18 @@ end
 struct SPCEScores
     M::Matrix{Float64}
     D::Matrix{Float64}
+    E::Matrix{Float64}
     fM::Vector{Float64}
     fD::Vector{Float64}
+    fE::Vector{Float64}
 end
 
 """
     spce_scores(prep, Y) -> SPCEScores
 
-Residuals of the outcomes `Y` against the synthetic weights of `prep`, for the matched and
-the differenced comparison (post-intervention mean and each post-intervention period) and
-for the pre-intervention check.
+Residuals of the outcomes `Y` against the synthetic weights of `prep`, for the matched, the
+differenced and the early-baseline comparison (post-intervention mean and each
+post-intervention period) and for the pre-intervention check.
 """
 function spce_scores(prep::SPCEPrep, Y::AbstractMatrix{<:Real})
     size(Y) == (prep.N, prep.T) || throw(DimensionMismatch("panel size"))
@@ -161,22 +184,26 @@ function spce_scores(prep::SPCEPrep, Y::AbstractMatrix{<:Real})
     cfg = prep.cfg; Tp = cfg.T_pre; post = cfg.post; T1 = length(post)
     Yf = Float64.(Y)
     resid(f, v) = v .- loo_predict(f, v)
-    M = zeros(prep.N, 1 + T1); D = zeros(prep.N, 1 + T1)
+    M = zeros(prep.N, 1 + T1); D = zeros(prep.N, 1 + T1); E = zeros(prep.N, 1 + T1)
     lead = vec(mean(Yf[:, Tp-cfg.leads+1:Tp]; dims=2))
+    early = vec(mean(Yf[:, 1:Tp-cfg.leads]; dims=2))
     for (q, t) in enumerate(post)
         M[:, 1+q] = resid(prep.fit_M, Yf[:, t])
         D[:, 1+q] = resid(prep.fit_D, Yf[:, t] .- lead)
+        E[:, 1+q] = resid(prep.fit_D, Yf[:, t] .- early)
     end
-    M[:, 1] = vec(mean(M[:, 2:end]; dims=2))
-    D[:, 1] = vec(mean(D[:, 2:end]; dims=2))
+    for X in (M, D, E)
+        X[:, 1] = vec(mean(X[:, 2:end]; dims=2))
+    end
     if cfg.falsification
         pseudo = vec(mean(Yf[:, Tp-1:Tp]; dims=2))
         fM = resid(prep.fit_fM, pseudo)
         fD = resid(prep.fit_fD, pseudo .- Yf[:, Tp-2])
+        fE = resid(prep.fit_fD, pseudo .- vec(mean(Yf[:, 1:Tp-3]; dims=2)))
     else
-        fM = fill(NaN, prep.N); fD = fill(NaN, prep.N)
+        fM = fill(NaN, prep.N); fD = fill(NaN, prep.N); fE = fill(NaN, prep.N)
     end
-    return SPCEScores(M, D, fM, fD)
+    return SPCEScores(M, D, E, fM, fD, fE)
 end
 
 _rng(seed::AbstractString, tag::AbstractString) = Xoshiro(seed64(seed * "|an=" * tag))
@@ -274,19 +301,40 @@ function _falsification(fit::LOOFit, r::Vector{Float64}, level, Z, cfg, rng;
             p_plain=pair_pvalue(ps, 1, 1, 0.0; student=false))
 end
 
+function _combine(a, b, cfg::SPCEConfig)
+    both = a.evaluable && b.evaluable
+    return (p=both ? max(a.p, b.p) : NaN,
+            p_plain=both ? max(a.p_plain, b.p_plain) : NaN,
+            ci_lo=both ? min(a.ci_lo, b.ci_lo) : NaN,
+            ci_hi=both ? max(a.ci_hi, b.ci_hi) : NaN,
+            ci_bounded=both && a.ci_bounded && b.ci_bounded,
+            estimate_range=both ? (min(a.estimate, b.estimate), max(a.estimate, b.estimate)) : (NaN, NaN),
+            gamma_star=both ? min(a.gamma_star, b.gamma_star) : NaN,
+            p_tau=both ? max.(a.p_tau, b.p_tau) : fill(NaN, length(cfg.tau_grid)),
+            p_tau_plain=both ? max.(a.p_tau_plain, b.p_tau_plain) : fill(NaN, length(cfg.tau_grid)))
+end
+
+function _calibrate(a, b, cfg::SPCEConfig)
+    same = a.evaluable && b.evaluable && cfg.common_labels && a.design_units == b.design_units
+    return same ? calibrated_combined(a.stats, b.stats; alpha=cfg.alpha, cap=cfg.cap) :
+           (p=NaN, m_obs=NaN, cap=cfg.cap, c_hat=NaN, reject=false)
+end
+
 """
     spce_test(prep, scores, Z; seed, blocks=nothing, clusters=nothing) -> NamedTuple
 
-Randomization tests for the treatment labels `Z` (`true` for treated units). For the matched
-and the differenced comparison: estimate of the average effect on the treated, studentized
+Randomization tests for the treatment labels `Z` (`true` for treated units). For the matched,
+the differenced and the early-baseline comparison: estimate of the average effect on the treated, studentized
 p-value of no effect, confidence interval by test inversion, p-values per post-intervention
 period (with maxT adjustment), p-values on `cfg.tau_grid`, and a sensitivity bound.
 `combined` rejects when both comparisons reject (`p` is the larger p-value) and reports the
 union of the two intervals. `calibrated` holds the calibrated combined rule: with
-`cfg.common_labels` both comparisons use the same reference label vectors, the larger of the
+`cfg.common_labels` all comparisons use the same reference label vectors, the larger of the
 two p-values is referred to its own randomization distribution, and the rule rejects when
 that calibrated p-value is at most `cfg.alpha` and the larger p-value is at most `cfg.cap`.
-`check_matched` and `check_differenced` hold the pre-intervention check.
+`combined_early` and `calibrated_early` apply the same rules to the matched and the
+early-baseline comparison. `check_matched`, `check_differenced` and `check_early` hold the
+pre-intervention check.
 
 `blocks` (one integer per unit) restricts the relabelling to permutations within blocks, the
 reference set of block randomization. `clusters` (one identifier per unit) analyses cluster
@@ -311,32 +359,27 @@ function spce_test(prep::SPCEPrep, sc::SPCEScores, Z::AbstractVector{Bool};
     clusters === nothing || length(clusters) == prep.N || throw(DimensionMismatch("clusters"))
     tagM = cfg.common_labels ? "labels" : "M"
     tagD = cfg.common_labels ? "labels" : "D"
+    tagE = cfg.common_labels ? "labels" : "E"
     kw = (blocks=blocks, clusters=clusters)
     rM = certified ? _route(prep.fit_M, sc.M, prep.level, Z, cfg, _rng(seed, tagM), "matched"; kw...) :
          _void_route(prep.fit_M, sc.M, Z, cfg, "matched", "solver_certificate")
     rD = certified ? _route(prep.fit_D, sc.D, prep.level, Z, cfg, _rng(seed, tagD), "differenced"; kw...) :
          _void_route(prep.fit_D, sc.D, Z, cfg, "differenced", "solver_certificate")
+    rE = certified ? _route(prep.fit_D, sc.E, prep.level, Z, cfg, _rng(seed, tagE), "early"; kw...) :
+         _void_route(prep.fit_D, sc.E, Z, cfg, "early", "solver_certificate")
     if cfg.falsification && certified
         fM = _falsification(prep.fit_fM, sc.fM, prep.level, Z, cfg, _rng(seed, "fM"); kw...)
         fD = _falsification(prep.fit_fD, sc.fD, prep.level, Z, cfg, _rng(seed, "fD"); kw...)
+        fE = _falsification(prep.fit_fD, sc.fE, prep.level, Z, cfg, _rng(seed, "fE"); kw...)
     else
-        fM = (p=NaN, p_plain=NaN); fD = (p=NaN, p_plain=NaN)
+        fM = (p=NaN, p_plain=NaN); fD = (p=NaN, p_plain=NaN); fE = (p=NaN, p_plain=NaN)
     end
-    both = rM.evaluable && rD.evaluable
-    combined = (p=both ? max(rM.p, rD.p) : NaN,
-              p_plain=both ? max(rM.p_plain, rD.p_plain) : NaN,
-              ci_lo=both ? min(rM.ci_lo, rD.ci_lo) : NaN,
-              ci_hi=both ? max(rM.ci_hi, rD.ci_hi) : NaN,
-              ci_bounded=both && rM.ci_bounded && rD.ci_bounded,
-              estimate_range=both ? (min(rM.estimate, rD.estimate), max(rM.estimate, rD.estimate)) : (NaN, NaN),
-              gamma_star=both ? min(rM.gamma_star, rD.gamma_star) : NaN,
-              p_tau=both ? max.(rM.p_tau, rD.p_tau) : fill(NaN, length(cfg.tau_grid)),
-              p_tau_plain=both ? max.(rM.p_tau_plain, rD.p_tau_plain) : fill(NaN, length(cfg.tau_grid)))
-    same = both && cfg.common_labels && rM.design_units == rD.design_units
-    calibrated = same ? calibrated_combined(rM.stats, rD.stats; alpha=cfg.alpha, cap=cfg.cap) :
-                 (p=NaN, m_obs=NaN, cap=cfg.cap, c_hat=NaN, reject=false)
-    return (n1=n1, certified=certified, matched=rM, differenced=rD, combined=combined,
-            calibrated=calibrated, check_matched=fM, check_differenced=fD,
+    combined = _combine(rM, rD, cfg)
+    combined_early = _combine(rM, rE, cfg)
+    return (n1=n1, certified=certified, matched=rM, differenced=rD, early=rE,
+            combined=combined, calibrated=_calibrate(rM, rD, cfg),
+            combined_early=combined_early, calibrated_early=_calibrate(rM, rE, cfg),
+            check_matched=fM, check_differenced=fD, check_early=fE,
             M=rM, D=rD, fals_M=fM, fals_D=fD,
             lambda_M=prep.lambda_M, lambda_D=prep.lambda_D, n_failed=prep.n_failed,
             max_kkt=prep.max_kkt, seconds_test=time() - t0)

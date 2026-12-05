@@ -7,8 +7,9 @@ intervention. `Y` holds pre-intervention periods only; `cfg.T_pre` splits them i
 window and a pseudo post-intervention window (default: half the periods each). In each of
 `draws` draws, `n1` units receive a pseudo treatment (complete randomization, or the label
 vector returned by `labels(rng)`), every effect in `±deltas` is added to their pseudo
-post-intervention outcomes, and the rules are applied: matched comparison, differenced
-comparison, combined rule and calibrated combined rule. Returns the rejection rate of every
+post-intervention outcomes, and the rules are applied: matched, differenced and early-baseline
+comparison, and the combined and calibrated combined rules of the matched comparison with
+each differenced comparison. Returns the rejection rate of every
 rule at every effect and, per rule and sign, the smallest effect reaching `target`.
 """
 function spce_power(Y::AbstractMatrix{<:Real}; n1::Integer,
@@ -22,7 +23,8 @@ function spce_power(Y::AbstractMatrix{<:Real}; n1::Integer,
     all(>(0), deltas) || throw(ArgumentError("deltas must be positive"))
     cfg = _resolve(cfg, T)
     prep = spce_prepare(Y; cfg=cfg)
-    rules = (:matched, :differenced, :combined, :calibrated)
+    rules = (:matched, :differenced, :combined, :calibrated,
+             :early, :combined_early, :calibrated_early)
     grid = vcat(-reverse(collect(Float64, deltas)), collect(Float64, deltas))
     rate = Dict(r => zeros(length(grid)) for r in rules)
     prep.n_failed == 0 || return (certified=false, grid=grid, rate=rate,
@@ -42,13 +44,17 @@ function spce_power(Y::AbstractMatrix{<:Real}; n1::Integer,
             Y2[Z, post] .+= d
             r = spce_test(prep, spce_scores(prep, Y2), Z; seed=s, blocks=blocks,
                           clusters=clusters)
-            ok = r.certified && r.matched.evaluable && r.differenced.evaluable
-            ok || continue
-            pm = r.matched.p <= cfg.alpha; pd = r.differenced.p <= cfg.alpha
+            r.certified || continue
+            pm = r.matched.evaluable && r.matched.p <= cfg.alpha
+            pd = r.differenced.evaluable && r.differenced.p <= cfg.alpha
+            pe = r.early.evaluable && r.early.p <= cfg.alpha
             rate[:matched][j] += pm
             rate[:differenced][j] += pd
             rate[:combined][j] += pm && pd
             rate[:calibrated][j] += r.calibrated.reject
+            rate[:early][j] += pe
+            rate[:combined_early][j] += pm && pe
+            rate[:calibrated_early][j] += r.calibrated_early.reject
         end
     end
     for r in rules

@@ -2,7 +2,7 @@
 
 SyntheticPermutationTests.jl implements SPCE (Synthetic Permutation Causal Evaluator), a randomization test for the effect of an intervention on a group of treated units observed in a panel, such as researchers whose citations are followed over years. Every unit, treated or control, receives penalized synthetic-control weights over all other units, fitted on pre-intervention outcomes without the treatment labels. The test compares the residuals of treated and control units with a studentized statistic and a plus-one p-value over random relabellings, so under random assignment of the treatment the test of no effect has exact level for any panel size and outcome distribution.
 
-Two comparisons are computed from the same panel. The matched comparison fits the weights on all pre-intervention periods. The differenced comparison fits the weights on the earlier pre-intervention periods and subtracts each unit's mean over the last `leads` pre-intervention periods. The combined rule rejects when both comparisons reject and reports the union of their confidence intervals; the combined rule keeps its level when the premise of either comparison holds.
+Three comparisons are computed from the same panel. The matched comparison fits the weights on all pre-intervention periods. The two differenced comparisons fit the weights on the earlier pre-intervention periods (all but the last `leads`), on outcomes centred by each unit's own mean over those periods, so the weights do not depend on a unit's level. The differenced comparison subtracts each unit's mean over the last `leads` pre-intervention periods; the early-baseline comparison subtracts each unit's mean over the fitting periods, so a transitory shock in the last pre-intervention periods enters neither its weights nor its baseline. The combined rule rejects when the matched and a differenced comparison both reject and reports the union of their confidence intervals; the combined rule keeps its level when the premise of either comparison holds.
 
 ## Installation
 
@@ -25,6 +25,8 @@ res.combined.p                   # p-value of no effect, combined rule
 (res.combined.ci_lo, res.combined.ci_hi)
 res.M.estimate, res.M.p          # matched comparison
 res.D.estimate, res.D.p          # differenced comparison
+res.early.estimate, res.early.p  # early-baseline comparison
+res.combined_early.p             # combined rule, matched and early-baseline comparisons
 res.fals_M.p, res.fals_D.p       # pre-intervention check
 res.certified                    # every weight problem met its accuracy certificate
 ```
@@ -62,7 +64,8 @@ The test for one subgroup relabels the units of that subgroup only and keeps the
 | `post` | all later columns | Post-intervention columns |
 | `B` | 9999 | Random relabellings |
 | `alpha` | 0.05 | Level of tests and intervals |
-| `leads` | 3 | Pre-intervention periods averaged and subtracted by the differenced comparison |
+| `leads` | 3 | Pre-intervention periods averaged and subtracted by the differenced comparison, and left out of the fit of both differenced comparisons |
+| `demean` | true | Fit the weights of the differenced comparisons on centred outcomes (false: on the outcomes, as in version 0.2) |
 | `falsification` | true | Pre-intervention check at a pseudo-onset |
 | `tau_grid` | empty | Further null values whose p-values are returned in `p_tau` |
 | `lambdas` | 0 and 10^-2 to 10^2 | Grid of the distance penalty, chosen by a one-period-ahead holdout |
@@ -75,7 +78,7 @@ A panel in which a weight problem misses its accuracy certificate yields no test
 
 ## Assumptions
 
-The exact level of the test of no effect requires that every set of treated units of the observed size was equally likely to be treated (within subgroups for subgroup tests), no effect before the onset and no interference between units. Confidence intervals invert tests of a constant effect. Under selective assignment the matched comparison relies on treatment depending on the observed pre-intervention trajectory, and the differenced comparison on the absence of a transitory shock in the subtracted periods.
+The exact level of the test of no effect requires that every set of treated units of the observed size was equally likely to be treated (within subgroups for subgroup tests), no effect before the onset and no interference between units. Confidence intervals invert tests of a constant effect. Under selective assignment the matched comparison relies on treatment depending on the observed pre-intervention trajectory, the differenced comparison on the absence of a transitory shock in the subtracted periods, and the early-baseline comparison on the absence of a transitory shock in the fitting periods; both differenced comparisons rely on the absence of differences in trends between treated units and their weighted donors.
 
 ## License
 

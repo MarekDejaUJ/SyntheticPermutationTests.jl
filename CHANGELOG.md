@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (in development)
+
+- The weights of the differenced comparison are fitted on outcomes centred by each unit's mean over
+  the fitting periods (`demean = true`), and its penalty is chosen by the holdout on centred
+  outcomes; `demean = false` restores the fit of 0.2.
+- Early-baseline comparison (`early`): the weights of the differenced comparison with each unit's
+  mean over the fitting periods as baseline; rules `combined_early` and `calibrated_early`, and the
+  pre-intervention check `check_early`.
+- `SPCEScores` holds the residuals `E` and `fE`; `spce_power` reports the early-baseline rules.
+
 ## 0.2.0 (in development)
 
 - Block randomization: `blocks` restricts relabelling to permutations within blocks.
