@@ -35,6 +35,8 @@ Base.@kwdef struct SPCEConfig
     gammas::Vector{Float64} = [1.0, 1.1, 1.25, 1.5, 2.0, 3.0]
     leads::Int = 3
     tau_grid::Vector{Float64} = Float64[]
+    cap::Float64 = 0.10
+    common_labels::Bool = true
 end
 
 function _check_config(cfg::SPCEConfig, T::Int)
@@ -50,6 +52,7 @@ function _check_config(cfg::SPCEConfig, T::Int)
     cfg.tie_tol >= 0 || throw(ArgumentError("tie_tol must be ≥ 0"))
     (1 <= cfg.leads <= cfg.T_pre - 2) || throw(ArgumentError("leads must be in 1:T_pre-2"))
     all(isfinite, cfg.tau_grid) || throw(ArgumentError("non-finite value in tau_grid"))
+    cfg.alpha <= cfg.cap < 1 || throw(ArgumentError("cap must lie in [alpha, 1)"))
     return nothing
 end
 
@@ -185,15 +188,51 @@ _void_route(fit::LOOFit, R, Z, cfg::SPCEConfig, name::String, failure::String) =
      p_years=fill(NaN, size(R, 2) - 1), p_years_adj=fill(NaN, size(R, 2) - 1),
      p_global=NaN, p_gamma=fill(NaN, length(cfg.gammas)), gamma_star=NaN,
      p_tau=fill(NaN, length(cfg.tau_grid)), p_tau_plain=fill(NaN, length(cfg.tau_grid)),
-     C0=NaN, lambda=fit.lambda, inU=falses(length(Z)), nstrata=0)
+     C0=NaN, lambda=fit.lambda, inU=falses(length(Z)), nstrata=0,
+     stats=Float64[], design_units=Vector{Int}[])
+
+function _cluster_index(clusters::AbstractVector)
+    keys = sort(unique(clusters))
+    pos = Dict(k => i for (i, k) in enumerate(keys))
+    return [pos[x] for x in clusters], length(keys)
+end
+
+function _aggregate(clusters, R, c, Z, phi, level, blocks)
+    idx, G = _cluster_index(clusters)
+    n = zeros(Int, G)
+    for i in eachindex(idx)
+        n[idx[i]] += 1
+    end
+    agg(v) = (out = zeros(G); for i in eachindex(idx); out[idx[i]] += v[i]; end; out ./ n)
+    Ra = zeros(G, size(R, 2))
+    for p in 1:size(R, 2)
+        Ra[:, p] = agg(view(R, :, p))
+    end
+    Zc = falses(G); Bc = zeros(Int, G); seen = falses(G)
+    for i in eachindex(idx)
+        g = idx[i]
+        if !seen[g]
+            Zc[g] = Z[i]; Bc[g] = blocks === nothing ? 1 : blocks[i]; seen[g] = true
+        else
+            Zc[g] == Z[i] || throw(ArgumentError("treatment varies within a cluster"))
+            blocks === nothing || Bc[g] == blocks[i] ||
+                throw(ArgumentError("block varies within a cluster"))
+        end
+    end
+    return Ra, agg(c), Vector{Bool}(Zc), agg(phi), agg(level), blocks === nothing ? nothing : Bc
+end
 
 function _route(fit::LOOFit, R::Matrix{Float64}, level, Z, cfg::SPCEConfig,
-                rng::AbstractRNG, name::String)
-    design = spce_design(loo_phi(fit), level, Z; q=cfg.q_support, nbins=cfg.nbins,
+                rng::AbstractRNG, name::String; blocks=nothing, clusters=nothing)
+    c = Float64.(Z) .- loo_predict(fit, Float64.(Z))
+    phi = loo_phi(fit)
+    if clusters !== nothing
+        R, c, Z, phi, level, blocks = _aggregate(clusters, R, c, Z, phi, level, blocks)
+    end
+    design = spce_design(phi, level, Z; q=cfg.q_support, nbins=cfg.nbins, blocks=blocks,
                           tol=_phi_tol(fit, cfg))
     n1U = design.n1T[1]; n0U = design.n0T[1]
     isempty(design.units) && return _void_route(fit, R, Z, cfg, name, "screen_empty")
-    c = Float64.(Z) .- loo_predict(fit, Float64.(Z))
     ps = pair_stats(design, R, c, cfg.B, rng)
     a0 = ps.A[1, 1, 1]; c0 = ps.C[1, 1, 1]
     est = c0 != 0 ? a0 / c0 : NaN
@@ -214,46 +253,70 @@ function _route(fit::LOOFit, R::Matrix{Float64}, level, Z, cfg::SPCEConfig,
             p_years=py, p_years_adj=padj, p_global=pg, p_gamma=pgam,
             gamma_star=gamma_star(cfg.gammas, pgam; alpha=cfg.alpha),
             p_tau=ptau, p_tau_plain=ptaup, C0=c0,
-            lambda=fit.lambda, inU=design.inU, nstrata=length(design.units))
+            lambda=fit.lambda, inU=design.inU, nstrata=length(design.units),
+            stats=row_stats(ps, 1, 1, 0.0), design_units=design.units)
 end
 
-function _falsification(fit::LOOFit, r::Vector{Float64}, level, Z, cfg, rng)
-    design = spce_design(loo_phi(fit), level, Z; q=cfg.q_support, nbins=cfg.nbins,
+function _falsification(fit::LOOFit, r::Vector{Float64}, level, Z, cfg, rng;
+                       blocks=nothing, clusters=nothing)
+    phi = loo_phi(fit)
+    c = zeros(length(r))
+    R = reshape(r, :, 1)
+    if clusters !== nothing
+        R, c, Z, phi, level, blocks = _aggregate(clusters, R, c, Z, phi, level, blocks)
+        r = vec(R)
+    end
+    design = spce_design(phi, level, Z; q=cfg.q_support, nbins=cfg.nbins, blocks=blocks,
                           tol=_phi_tol(fit, cfg))
     isempty(design.units) && return (p=NaN, p_plain=NaN)
-    ps = pair_stats(design, reshape(r, :, 1), zeros(length(r)), cfg.B, rng)
+    ps = pair_stats(design, reshape(r, :, 1), c, cfg.B, rng)
     return (p=pair_pvalue(ps, 1, 1, 0.0; student=true),
             p_plain=pair_pvalue(ps, 1, 1, 0.0; student=false))
 end
 
 """
-    spce_test(prep, scores, Z; seed) -> NamedTuple
+    spce_test(prep, scores, Z; seed, blocks=nothing, clusters=nothing) -> NamedTuple
 
-Randomization tests for the treatment labels `Z` (`true` for treated units). For each
-comparison (`M` matched, `D` differenced): estimate of the average effect on the treated,
-studentized p-value of no effect, confidence interval by test inversion, p-values per
-post-intervention period (with maxT adjustment), p-values on `cfg.tau_grid`, and a
-sensitivity bound. `combined` rejects when both comparisons reject (`p` is the larger
-p-value) and reports the union of the two intervals. `fals_M` and `fals_D` hold the
-pre-intervention check. `seed` (any string) fixes the random relabellings. When a weight
-problem misses its accuracy certificate, `certified` is false and both comparisons are
-returned as not evaluable with failure `"solver_certificate"`.
+Randomization tests for the treatment labels `Z` (`true` for treated units). For the matched
+and the differenced comparison: estimate of the average effect on the treated, studentized
+p-value of no effect, confidence interval by test inversion, p-values per post-intervention
+period (with maxT adjustment), p-values on `cfg.tau_grid`, and a sensitivity bound.
+`combined` rejects when both comparisons reject (`p` is the larger p-value) and reports the
+union of the two intervals. `calibrated` holds the calibrated combined rule: with
+`cfg.common_labels` both comparisons use the same reference label vectors, the larger of the
+two p-values is referred to its own randomization distribution, and the rule rejects when
+that calibrated p-value is at most `cfg.alpha` and the larger p-value is at most `cfg.cap`.
+`check_matched` and `check_differenced` hold the pre-intervention check.
+
+`blocks` (one integer per unit) restricts the relabelling to permutations within blocks, the
+reference set of block randomization. `clusters` (one identifier per unit) analyses cluster
+means of residuals and exposures and relabels whole clusters, the reference set of cluster
+randomization; treatment and block must be constant within a cluster. `seed` (any string)
+fixes the random relabellings. When a weight problem misses its accuracy certificate,
+`certified` is false and both comparisons are returned as not evaluable with failure
+`"solver_certificate"`. The fields `M`, `D`, `fals_M` and `fals_D` repeat `matched`,
+`differenced`, `check_matched` and `check_differenced`.
 """
 function spce_test(prep::SPCEPrep, sc::SPCEScores, Z::AbstractVector{Bool};
-                    seed::AbstractString)
+                    seed::AbstractString, blocks=nothing, clusters=nothing)
     length(Z) == prep.N || throw(DimensionMismatch("labels"))
     n1 = count(Z)
     (1 <= n1 < prep.N) || throw(ArgumentError("need treated and control units"))
     cfg = prep.cfg
     t0 = time()
     certified = prep.n_failed == 0
-    rM = certified ? _route(prep.fit_M, sc.M, prep.level, Z, cfg, _rng(seed, "M"), "M") :
-         _void_route(prep.fit_M, sc.M, Z, cfg, "M", "solver_certificate")
-    rD = certified ? _route(prep.fit_D, sc.D, prep.level, Z, cfg, _rng(seed, "D"), "D") :
-         _void_route(prep.fit_D, sc.D, Z, cfg, "D", "solver_certificate")
+    blocks === nothing || length(blocks) == prep.N || throw(DimensionMismatch("blocks"))
+    clusters === nothing || length(clusters) == prep.N || throw(DimensionMismatch("clusters"))
+    tagM = cfg.common_labels ? "labels" : "M"
+    tagD = cfg.common_labels ? "labels" : "D"
+    kw = (blocks=blocks, clusters=clusters)
+    rM = certified ? _route(prep.fit_M, sc.M, prep.level, Z, cfg, _rng(seed, tagM), "matched"; kw...) :
+         _void_route(prep.fit_M, sc.M, Z, cfg, "matched", "solver_certificate")
+    rD = certified ? _route(prep.fit_D, sc.D, prep.level, Z, cfg, _rng(seed, tagD), "differenced"; kw...) :
+         _void_route(prep.fit_D, sc.D, Z, cfg, "differenced", "solver_certificate")
     if cfg.falsification && certified
-        fM = _falsification(prep.fit_fM, sc.fM, prep.level, Z, cfg, _rng(seed, "fM"))
-        fD = _falsification(prep.fit_fD, sc.fD, prep.level, Z, cfg, _rng(seed, "fD"))
+        fM = _falsification(prep.fit_fM, sc.fM, prep.level, Z, cfg, _rng(seed, "fM"); kw...)
+        fD = _falsification(prep.fit_fD, sc.fD, prep.level, Z, cfg, _rng(seed, "fD"); kw...)
     else
         fM = (p=NaN, p_plain=NaN); fD = (p=NaN, p_plain=NaN)
     end
@@ -267,7 +330,12 @@ function spce_test(prep::SPCEPrep, sc::SPCEScores, Z::AbstractVector{Bool};
               gamma_star=both ? min(rM.gamma_star, rD.gamma_star) : NaN,
               p_tau=both ? max.(rM.p_tau, rD.p_tau) : fill(NaN, length(cfg.tau_grid)),
               p_tau_plain=both ? max.(rM.p_tau_plain, rD.p_tau_plain) : fill(NaN, length(cfg.tau_grid)))
-    return (n1=n1, certified=certified, M=rM, D=rD, combined=combined, fals_M=fM, fals_D=fD,
+    same = both && cfg.common_labels && rM.design_units == rD.design_units
+    calibrated = same ? calibrated_combined(rM.stats, rD.stats; alpha=cfg.alpha, cap=cfg.cap) :
+                 (p=NaN, m_obs=NaN, cap=cfg.cap, c_hat=NaN, reject=false)
+    return (n1=n1, certified=certified, matched=rM, differenced=rD, combined=combined,
+            calibrated=calibrated, check_matched=fM, check_differenced=fD,
+            M=rM, D=rD, fals_M=fM, fals_D=fD,
             lambda_M=prep.lambda_M, lambda_D=prep.lambda_D, n_failed=prep.n_failed,
             max_kkt=prep.max_kkt, seconds_test=time() - t0)
 end
@@ -278,8 +346,10 @@ end
 Prepare, score and test one panel: `spce_prepare`, `spce_scores` and `spce_test` in turn.
 """
 function spce(Y::AbstractMatrix{<:Real}, Z::AbstractVector{Bool};
-               cfg::SPCEConfig=SPCEConfig(), seed::AbstractString="SPCE")
+               cfg::SPCEConfig=SPCEConfig(), seed::AbstractString="SPCE",
+               blocks=nothing, clusters=nothing)
     prep = spce_prepare(Y; cfg=cfg)
     sc = spce_scores(prep, Y)
-    return merge(spce_test(prep, sc, Z; seed=seed), (seconds_prepare=prep.seconds,))
+    return merge(spce_test(prep, sc, Z; seed=seed, blocks=blocks, clusters=clusters),
+                 (seconds_prepare=prep.seconds,))
 end

@@ -160,6 +160,68 @@ end
         @test !s.certified && all(isnan, s.combined.p)
     end
 
+    @testset "calibrated combined rule" begin
+        S = collect(1.0:100.0)
+        a = calibrated_combined(S, S; alpha=0.05, cap=0.10)
+        @test a.p == SPT._rank_pvalues(S)[1]
+        rev = reverse(S)
+        b = calibrated_combined(rev, rev)
+        @test b.p == 0.01 && b.m_obs == 0.01 && b.reject
+        c = calibrated_combined(rev, S)
+        @test c.m_obs == 1.0 && !c.reject
+        r = spce(Y0, Z; cfg=SPCEConfig(B=499), seed="cal")
+        @test r.matched.design_units == r.differenced.design_units
+        @test isfinite(r.calibrated.p) && r.calibrated.c_hat >= 0.05 - 1e-12
+        @test r.calibrated.reject == (r.calibrated.p <= 0.05 && r.calibrated.m_obs <= 0.10)
+        @test r.matched === r.M && r.differenced === r.D
+        q = spce(Y0, Z; cfg=SPCEConfig(B=499, common_labels=false), seed="cal")
+        @test isnan(q.calibrated.p)
+        @test_throws ArgumentError spce(Y0, Z; cfg=SPCEConfig(B=499, cap=0.01))
+    end
+
+    @testset "level of the rules under random assignment" begin
+        rl = Xoshiro(77)
+        Yl = panel(rl, 40)
+        pl = spce_prepare(Yl; cfg=SPCEConfig(B=199, falsification=false))
+        sl = spce_scores(pl, Yl)
+        rej = zeros(Int, 4); K = 300
+        for k in 1:K
+            Zk = labels(rl, 40, 10)
+            r = spce_test(pl, sl, Zk; seed="lvl$k")
+            pm = r.matched.p <= 0.05; pd = r.differenced.p <= 0.05
+            rej .+= (pm, pd, pm && pd, r.calibrated.reject)
+        end
+        @test all(rej ./ K .<= 0.05 + 3 * sqrt(0.05 * 0.95 / K))
+        @test rej[4] >= rej[3]
+    end
+
+    @testset "blocks and clusters" begin
+        blocks = vcat(fill(1, 30), fill(2, 30))
+        Zb = vcat(labels(rng, 30, 6), labels(rng, 30, 6))
+        r = spce(Y0, Zb; cfg=SPCEConfig(B=199), seed="blk", blocks=blocks)
+        @test r.matched.nstrata == 2
+        @test sort(vcat(r.matched.design_units...)) == collect(1:60)
+        @test all(u -> all(i -> blocks[i] == blocks[u[1]], u), r.matched.design_units)
+        clusters = repeat(1:20, inner=3)
+        zc = labels(rng, 20, 5)
+        Zc = [zc[c] for c in clusters]
+        rc = spce(Y0, Zc; cfg=SPCEConfig(B=199), seed="cl", clusters=clusters)
+        @test rc.matched.n1U == 5 && rc.matched.n0U == 15
+        @test isfinite(rc.matched.p) && isfinite(rc.check_matched.p)
+        Zbad = copy(Zc); Zbad[1] = !Zbad[1]
+        @test_throws ArgumentError spce(Y0, Zbad; cfg=SPCEConfig(B=199), seed="cl", clusters=clusters)
+    end
+
+    @testset "planning" begin
+        rp = Xoshiro(5)
+        Yp = panel(rp, 40; T=12)
+        pw = spce_power(Yp; n1=10, deltas=[0.5, 2.0], draws=4, seed="pw",
+                        cfg=SPCEConfig(T_pre=6, B=99, falsification=false))
+        @test pw.certified && length(pw.grid) == 4
+        @test all(r -> all(0 .<= pw.rate[r] .<= 1), keys(pw.rate))
+        @test all(pw.rate[:combined] .<= min.(pw.rate[:matched], pw.rate[:differenced]))
+    end
+
     @testset "argument checks" begin
         @test_throws ArgumentError spce(Y0, Z; cfg=SPCEConfig(T_pre=2))
         @test_throws ArgumentError spce(Y0, Z; cfg=SPCEConfig(post=[3, 4]))

@@ -20,6 +20,7 @@ default_nbins(n1::Integer) = clamp(fld(n1, 10), 1, 10)
 function spce_design(phi::AbstractVector{<:Real}, level::AbstractVector{<:Real},
                       Z::AbstractVector{Bool}; q::Real=0.75, nbins::Integer=0,
                       groups::Union{Nothing,AbstractVector{<:Integer}}=nothing,
+                      blocks::Union{Nothing,AbstractVector{<:Integer}}=nothing,
                       tol::Real=0.0)
     N = length(Z)
     (length(phi) == N && length(level) == N) || throw(DimensionMismatch("design inputs"))
@@ -27,12 +28,14 @@ function spce_design(phi::AbstractVector{<:Real}, level::AbstractVector{<:Real},
     0 < q <= 1 || throw(ArgumentError("q must lie in (0, 1]"))
     tol >= 0 || throw(ArgumentError("tol must be ≥ 0"))
     groups === nothing || length(groups) == N || throw(DimensionMismatch("groups"))
+    blocks === nothing || length(blocks) == N || throw(DimensionMismatch("blocks"))
     thr = quantile(collect(Float64, phi), q)
     support = BitVector(phi .<= thr + tol)
     K = nbins > 0 ? Int(nbins) : default_nbins(count(Z))
     lv = Float64[level[i] for i in 1:N if support[i]]
     edges = (K > 1 && !isempty(lv)) ? [quantile(lv, k / K) for k in 1:K-1] : Float64[]
-    bin = [1 + count(e -> level[i] > e, edges) for i in 1:N]
+    bin = blocks === nothing ? [1 + count(e -> level[i] > e, edges) for i in 1:N] :
+          Int[blocks[i] for i in 1:N]
     G = groups === nothing ? 1 : max(1, maximum(groups; init=0))
     cellunits = Dict{Tuple{Int,Int},Vector{Int}}()
     for i in 1:N
@@ -158,6 +161,45 @@ function pair_pvalue(ps::PairStats, p::Int, g::Int, τ0::Real; student::Bool=tru
         stat(row) >= s1 - tol && (hits += 1)
     end
     return (1 + hits) / B1
+end
+
+function row_stats(ps::PairStats, p::Int, g::Int, τ0::Real)
+    B1 = size(ps.A, 1)
+    return [abs(_tstat(ps.A[row, p, g], ps.C[row, p, g], ps.Q0[row, p, g], ps.Q1[row, p, g],
+                       ps.Q2[row, p, g], τ0)) for row in 1:B1]
+end
+
+function _rank_pvalues(S::AbstractVector{<:Real})
+    n = length(S)
+    srt = sort(S)
+    out = zeros(n)
+    for b in 1:n
+        tol = 1e-12 * (1.0 + (isfinite(S[b]) ? S[b] : 0.0))
+        out[b] = (n - searchsortedfirst(srt, S[b] - tol) + 1) / n
+    end
+    return out
+end
+
+"""
+    calibrated_combined(S1, S2; alpha=0.05, cap=0.10)
+
+Calibrated combined rule from the statistics of two comparisons computed on the same label
+vectors (row 1 observed, rows 2 to B + 1 reference). Each row's p-value of each comparison is
+its rank among all rows; `m` is the larger of the two p-values of a row; the calibrated
+p-value is the share of rows with `m` at most the observed `m`. The rule rejects when the
+calibrated p-value is at most `alpha` and the observed `m` is at most `cap`.
+"""
+function calibrated_combined(S1::AbstractVector{<:Real}, S2::AbstractVector{<:Real};
+                             alpha::Real=0.05, cap::Real=0.10)
+    length(S1) == length(S2) || throw(DimensionMismatch("statistics"))
+    p1 = _rank_pvalues(S1); p2 = _rank_pvalues(S2)
+    m = max.(p1, p2)
+    n = length(m)
+    tol = 1e-12
+    pcal = count(x -> x <= m[1] + tol, m) / n
+    chat = sort(m)[max(1, floor(Int, alpha * n))]
+    return (p=pcal, m_obs=m[1], cap=Float64(cap), c_hat=chat,
+            reject=pcal <= alpha && m[1] <= cap)
 end
 
 function perm_pvalue(ref::AbstractVector{<:Real}, obs::Real)
