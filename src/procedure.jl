@@ -291,7 +291,9 @@ that calibrated p-value is at most `cfg.alpha` and the larger p-value is at most
 `blocks` (one integer per unit) restricts the relabelling to permutations within blocks, the
 reference set of block randomization. `clusters` (one identifier per unit) analyses cluster
 means of residuals and exposures and relabels whole clusters, the reference set of cluster
-randomization; treatment and block must be constant within a cluster. `seed` (any string)
+randomization; treatment and block must be constant within a cluster. The cluster analysis
+targets the average effect over clusters, which equals the average over units only when the clusters
+have equal sizes. `seed` (any string)
 fixes the random relabellings. When a weight problem misses its accuracy certificate,
 `certified` is false and both comparisons are returned as not evaluable with failure
 `"solver_certificate"`. The fields `M`, `D`, `fals_M` and `fals_D` repeat `matched`,
