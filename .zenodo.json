@@ -1,0 +1,20 @@
+{
+  "title": "SyntheticPermutationTests.jl",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Deja, Marek",
+      "affiliation": "Jagiellonian University, Krakow, Poland",
+      "orcid": "0000-0003-0015-2322"
+    }
+  ],
+  "description": "Julia implementation of SPCE (Synthetic Permutation Causal Evaluator), a randomization test with label-free synthetic weights for the effect of an intervention on a group of treated units in a panel, with confidence intervals and subgroup effects.",
+  "license": "gpl-3.0-only",
+  "keywords": [
+    "randomization test",
+    "synthetic control",
+    "causal inference",
+    "Julia"
+  ],
+  "language": "eng"
+}

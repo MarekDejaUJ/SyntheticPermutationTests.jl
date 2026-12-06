@@ -27,6 +27,7 @@ res.M.estimate, res.M.p          # matched comparison
 res.D.estimate, res.D.p          # differenced comparison
 res.early.estimate, res.early.p  # early-baseline comparison
 res.combined_early.p             # combined rule, matched and early-baseline comparisons
+res.calibrated.p                 # calibrated combined rule
 res.fals_M.p, res.fals_D.p       # pre-intervention check
 res.certified                    # every weight problem met its accuracy certificate
 ```
@@ -40,6 +41,24 @@ prep   = spce_prepare(Y; cfg=SPCEConfig(T_pre=6))
 scores = spce_scores(prep, Y)
 res    = spce_test(prep, scores, Z; seed="analysis-1")
 ```
+
+## Block and cluster randomization
+
+```julia
+res = spce(Y, Z; cfg=SPCEConfig(T_pre=6), seed="analysis-1", blocks=block_id)
+res = spce(Y, Z; cfg=SPCEConfig(T_pre=6), seed="analysis-1", clusters=cluster_id)
+```
+
+`blocks` restricts the relabelling to permutations within blocks. `clusters` analyses cluster means and relabels whole clusters; the estimate then targets the average effect over clusters.
+
+## Planning
+
+```julia
+plan = spce_power(Ypre; n1=30)
+plan.detectable[:combined]       # smallest negative and positive effects detected with power 0.8
+```
+
+`spce_power` adds effects to pseudo-treated units in a panel of pre-intervention outcomes and returns the rejection rate of every rule at every effect. By default the first half of the periods serves as fitting window and the second half as pseudo post-intervention window, so with `leads = 3` the panel needs at least ten periods.
 
 ## Effects in subgroups
 
@@ -65,7 +84,9 @@ The test for one subgroup relabels the units of that subgroup only and keeps the
 | `B` | 9999 | Random relabellings |
 | `alpha` | 0.05 | Level of tests and intervals |
 | `leads` | 3 | Pre-intervention periods averaged and subtracted by the differenced comparison, and left out of the fit of both differenced comparisons |
-| `demean` | true | Fit the weights of the differenced comparisons on centred outcomes (false: on the outcomes, as in version 0.2) |
+| `demean` | true | Fit the weights of the differenced comparisons on centred outcomes (false: on the outcomes, as in version 0.1) |
+| `common_labels` | true | All comparisons use the same relabellings (false: separate relabellings per comparison, as in version 0.1) |
+| `cap` | 0.10 | Largest p-value of either comparison at which the calibrated combined rule can reject |
 | `falsification` | true | Pre-intervention check at a pseudo-onset |
 | `tau_grid` | empty | Further null values whose p-values are returned in `p_tau` |
 | `lambdas` | 0 and 10^-2 to 10^2 | Grid of the distance penalty, chosen by a one-period-ahead holdout |

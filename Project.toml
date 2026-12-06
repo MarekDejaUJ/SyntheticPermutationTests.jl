@@ -2,7 +2,7 @@ name = "SyntheticPermutationTests"
 uuid = "4d2cf46e-4413-44f6-8bce-f48612ef7ae4"
 license = "GPL-3.0-only"
 authors = ["Marek Deja"]
-version = "0.3.0-DEV"
+version = "0.3.0"
 
 [deps]
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
