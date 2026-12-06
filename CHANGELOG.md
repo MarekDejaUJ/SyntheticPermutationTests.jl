@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- `spce_test` and `spce` return `n_failed_holdout`, the number of holdout fits that missed the
+  accuracy certificate; `certified` keeps its meaning (the weights the comparisons use).
+- README: choosing the windows (`T_pre`, `leads`) and comparing candidate windows with `spce_power`.
+- Docstring of `SPCEConfig`: `demean = false` gives the fit of version 0.1.
+
 ## 0.3.0
 
 - The weights of the differenced comparison are fitted on outcomes centred by each unit's mean over

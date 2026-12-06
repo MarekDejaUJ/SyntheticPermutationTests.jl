@@ -9,7 +9,7 @@ Settings of the procedure. `T_pre` is the number of pre-intervention periods (co
 columns after `T_pre`). The matched comparison fits the weights on periods `1:T_pre`. The
 differenced comparisons fit their weights on `1:T_pre-leads`, on outcomes centred by each
 unit's mean over those periods when `demean` is true (false: on the outcomes themselves, as
-in version 0.2); the differenced comparison subtracts each unit's mean over the last `leads`
+in version 0.1); the differenced comparison subtracts each unit's mean over the last `leads`
 pre-intervention periods, and the early-baseline comparison subtracts each unit's mean over
 the fitting periods `1:T_pre-leads`. `B` is the number of random relabellings, `alpha` the
 level of tests and intervals, `falsification` adds the pre-intervention check, and
@@ -344,7 +344,8 @@ targets the average effect over clusters, which equals the average over units on
 have equal sizes. `seed` (any string)
 fixes the random relabellings. When a weight problem misses its accuracy certificate,
 `certified` is false and both comparisons are returned as not evaluable with failure
-`"solver_certificate"`. The fields `M`, `D`, `fals_M` and `fals_D` repeat `matched`,
+`"solver_certificate"`. `certified` covers the weights the comparisons use; `n_failed_holdout`
+counts holdout fits that missed the certificate, which affect only the choice of the penalty. The fields `M`, `D`, `fals_M` and `fals_D` repeat `matched`,
 `differenced`, `check_matched` and `check_differenced`.
 """
 function spce_test(prep::SPCEPrep, sc::SPCEScores, Z::AbstractVector{Bool};
@@ -382,7 +383,7 @@ function spce_test(prep::SPCEPrep, sc::SPCEScores, Z::AbstractVector{Bool};
             check_matched=fM, check_differenced=fD, check_early=fE,
             M=rM, D=rD, fals_M=fM, fals_D=fD,
             lambda_M=prep.lambda_M, lambda_D=prep.lambda_D, n_failed=prep.n_failed,
-            max_kkt=prep.max_kkt, seconds_test=time() - t0)
+            n_failed_holdout=prep.n_failed_cv, max_kkt=prep.max_kkt, seconds_test=time() - t0)
 end
 
 """

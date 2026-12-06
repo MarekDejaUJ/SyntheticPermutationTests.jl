@@ -60,6 +60,21 @@ plan.detectable[:combined]       # smallest negative and positive effects detect
 
 `spce_power` adds effects to pseudo-treated units in a panel of pre-intervention outcomes and returns the rejection rate of every rule at every effect. By default the first half of the periods serves as fitting window and the second half as pseudo post-intervention window, so with `leads = 3` the panel needs at least ten periods.
 
+## Choosing the windows
+
+The exact level of the test under random assignment holds for any number of pre-intervention periods `T_pre` and any `leads` the procedure accepts: `1 <= leads <= T_pre - 2`, and `T_pre >= 4` when the pre-intervention check is on. The windows change power and the size of departures from the nominal level when assignment is selective.
+
+- `leads` sets the periods that the early-baseline comparison leaves out and that the differenced comparison averages into its baseline. Choose it to cover the periods in which a shock that could have driven selection may have occurred. A longer `leads` shortens the fitting window of both differenced comparisons.
+- More pre-intervention periods give more precise weights and baselines. Power rises, and a comparison whose premise fails rejects more often under no effect, so a combined rule matters more in long panels.
+- Compare candidate windows on your own units before the intervention: give `spce_power` a panel of `T_pre + length(post)` pre-intervention periods with `cfg = SPCEConfig(T_pre = T_pre, leads = leads)`, so that the planning run has the windows of the planned analysis, and repeat for each candidate.
+
+```julia
+for (Tp, L) in [(6, 3), (8, 3), (8, 2)]
+    plan = spce_power(Ypre[:, end-(Tp+4)+1:end]; n1=30, cfg=SPCEConfig(T_pre=Tp, leads=L, falsification=false))
+    println((Tp, L), " ", plan.detectable[:combined])
+end
+```
+
 ## Effects in subgroups
 
 ```julia

@@ -90,6 +90,7 @@ end
     @testset "test, estimate, interval and combined rule" begin
         r0 = spce(Y0, Z; cfg=cfg, seed="a")
         @test r0.certified
+        @test r0.n_failed_holdout == 0
         @test 0 < r0.M.p <= 1 && 0 < r0.D.p <= 1
         @test r0.combined.p == max(r0.M.p, r0.D.p)
         @test r0.combined.ci_lo == min(r0.M.ci_lo, r0.D.ci_lo)
